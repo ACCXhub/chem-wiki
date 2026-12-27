@@ -1,0 +1,307 @@
+diff --git a/backend/src/chem_wiki/modules/knowledge_point/read_model.py b/backend/src/chem_wiki/modules/knowledge_point/read_model.py
+index 416e3a0..e7d79e1 100644
+--- a/backend/src/chem_wiki/modules/knowledge_point/read_model.py
++++ b/backend/src/chem_wiki/modules/knowledge_point/read_model.py
+@@ -11,4 +11,6 @@ from typing import Literal
+ from pydantic import BaseModel, ConfigDict, Field
+
++from .classification_reading import ConceptReading
++
+ NodeType = Literal["concept", "substance", "reaction", "method", "experiment"]
+ NodeStatus = Literal["candidate", "draft", "reviewed", "locked", "retracted"]
+@@ -58,4 +60,5 @@ class KpAIEvidence(KpDto):
+
+ class KpNodeDetail(KpNodeSummary):
++    reading: ConceptReading | None = None
+     aliases: list[str]
+     subdomain: str | None = None
+@@ -167,4 +170,5 @@ class KpCoursePosition(KpDto):
+
+ class KpNodeCourseView(KpNodeSummary):
++    reading: ConceptReading | None = None
+     description: str | None = None
+     canonical_id: str | None = None
+diff --git a/backend/src/chem_wiki/modules/knowledge_point/reader.py b/backend/src/chem_wiki/modules/knowledge_point/reader.py
+index e73d75c..9501a05 100644
+--- a/backend/src/chem_wiki/modules/knowledge_point/reader.py
++++ b/backend/src/chem_wiki/modules/knowledge_point/reader.py
+@@ -23,4 +23,5 @@ from chem_wiki.modules.knowledge_catalog import hschem_species_name
+
+ from .ai_evidence import current_node_reviews
++from .classification_reading import concept_reading
+ from .persistence import KpDocLinkRow, KpEdgeRow, KpNodeRow, KpPracticeLinkRow
+ from .read_model import (
+@@ -247,4 +248,5 @@ def _detail(row: KpNodeRow, review=None) -> KpNodeDetail:
+         subdomain=row.subdomain,
+         description=_description(row),
++        reading=concept_reading(row.kp_id, row.node_type, row.status),
+         cognition_level=row.cognition_level,
+         first_intro_book=row.first_intro_book,
+@@ -406,4 +408,5 @@ class KpReader:
+                     **self._summary(row).model_dump(),
+                     description=_description(row),
++                    reading=concept_reading(row.kp_id, row.node_type, row.status),
+                     canonical_id=row.canonical_id,
+                     subdomain=row.subdomain,
+diff --git a/docs/CONTRACTS.md b/docs/CONTRACTS.md
+index 8db08e3..16f1dcd 100644
+--- a/docs/CONTRACTS.md
++++ b/docs/CONTRACTS.md
+@@ -23,5 +23,5 @@
+ | wiki | `GET /v1/knowledge-points/search?q=` | 名称或别名检索，仅返回 `reviewed` / `locked` |
+ | wiki | `GET /v1/knowledge-points/network` | 返回非撤回节点 `nodes`（沿用目录字段，含审校状态及孤立点）和两端均可见的有效边 `edges`（`src`、`dst`、`relType`）。先修边从先学指向后学。无个人进度与私有资料定位 |
+-| wiki | `GET /v1/knowledge-points/{kpId}` | 节点详情；物质/反应只带 `canonicalId` |
++| wiki | `GET /v1/knowledge-points/{kpId}` | 节点详情，物质和反应以 `canonicalId` 引用。概念详情、图谱中心节点与目录视图（含 network）共用可空 `reading`，含教学讲解 `explanation` 和成对的可选自检 `question`、`answer`。它不改变定义的审校状态，不产生作答或进度 |
+ | wiki | `GET /v1/knowledge-points/{kpId}/graph` | 一跳邻域。`teachingMaterials` 和对应计数只包含 `reviewed` / `locked` 资料关联 |
+ | wiki | `GET /v1/knowledge-points/{kpId}/neighbourhood` | 可直接渲染的邻域子图：中心 + 邻居自身摘要 + 边（含 `role`）；供知识地图一次取齐 |
+diff --git a/frontend/src/modules/knowledge_point/KnowledgeWikiPage.tsx b/frontend/src/modules/knowledge_point/KnowledgeWikiPage.tsx
+index 7aa965b..3a7ebe6 100644
+--- a/frontend/src/modules/knowledge_point/KnowledgeWikiPage.tsx
++++ b/frontend/src/modules/knowledge_point/KnowledgeWikiPage.tsx
+@@ -9,4 +9,6 @@ import { enterMapNode, resolveMapNavigation, type MapNavigationKind } from './ma
+ import type { KpNeighbourhood, KpNodeGraph } from './types'
+ import KnowledgeMap from './KnowledgeMap'
++import { ClassificationReading, ConceptText, PointTerm } from './ClassificationReading'
++import { classificationId, useClassificationNetwork } from './classification'
+ import { hasLessonPreview } from './local-materials'
+ import { LessonLocations } from './LessonSources'
+@@ -43,4 +45,6 @@ export default function KnowledgeWikiPage({
+   const graph = loaded?.graph.node.kpId === kpId ? loaded.graph : null
+   const node = graph?.node
++  const readingNetwork = useClassificationNetwork(node?.kpId === classificationId)
++  const embed = readingNetwork?.nodes.some(point => point.kpId === classificationId)
+   const neighbourhood = graph && loaded?.neighbourhood
+   useEffect(() => {
+@@ -91,12 +95,13 @@ export default function KnowledgeWikiPage({
+       </div> : <p role="status">正在载入知识点…</p>)}
+       {node && graph && neighbourhood && (
+-        <div className={connected ? 'kp-wiki__layout' : undefined}>
++        <div className={connected ? 'kp-wiki__layout' : undefined} data-reading={kpId === classificationId || undefined}>
+           <article className="kp-wiki__body">
+             <header className="kp-wiki__title">
+               <h1>{node.nameZh}</h1>
+-              <span>{node.aiReviewed ? "AI 事实已核" : STATUS_LABELS[node.status]}</span>
++              <span>{node.aiReviewed ? (node.reading ? '定义经 AI 核对' : 'AI 事实已核') : STATUS_LABELS[node.status]}</span>
+             </header>
+             {aliases.length > 0 && <p className="kp-wiki__aliases">检索词：{aliases.join('、')}</p>}
+-            {node.description && <p className="kp-wiki__description">{node.description}</p>}
++            <ConceptText point={node} />
++            {embed && readingNetwork && <ClassificationReading network={readingNetwork} open={id => navigate('forward', id)} />}
+             {node.aiEvidence && <details className="kp-wiki__materials">
+               <summary>{node.aiReviewed ? 'AI 审核依据' : 'AI 待核依据'} · 非同版教材审定</summary>
+@@ -128,8 +133,8 @@ export default function KnowledgeWikiPage({
+             {node.nodeType === 'substance' && node.canonicalId && onNavigate &&
+               <SpeciesLink key={node.canonicalId} canonicalId={node.canonicalId} onNavigate={onNavigate} />}
+-            {contained.length > 0 && <section className="kp-wiki__peer-section" aria-label="包含的下位概念">
++            {!embed && contained.length > 0 && <section className="kp-wiki__peer-section" aria-label="包含的下位概念">
+               <h2>包含的下位概念</h2>
+               <p>仅列当前已建立的直接从属关系。</p>
+-              <ul>{contained.map(id => <li key={id}><button onClick={() => navigate('forward', id)}>{names.get(id)}</button></li>)}</ul>
++              <ul>{contained.map(id => <li key={id}><PointTerm point={{ kpId: id, nameZh: names.get(id)! }} open={target => navigate('forward', target)} /></li>)}</ul>
+             </section>}
+             {onOpenNode && <SameLessonPoints kpId={kpId} open={id => navigate('forward', id)} />}
+@@ -184,8 +189,8 @@ function SameLessonPoints({ kpId, open }: { kpId: string; open: (id: string) =>
+   const { course } = useCurriculum()
+   const matching = course?.lessons.filter(lesson => lesson.points.some(point => point.id === kpId)) ?? []
+-  const byId = new Map<string, { name: string; lessons: Set<string> }>()
++  const byId = new Map<string, { name: string; description?: string | null; lessons: Set<string> }>()
+   for (const lesson of matching) for (const point of lesson.points) {
+     if (point.id === kpId) continue
+-    const entry = byId.get(point.id) ?? { name: point.name, lessons: new Set<string>() }
++    const entry = byId.get(point.id) ?? { name: point.name, description: point.description, lessons: new Set<string>() }
+     entry.lessons.add(lesson.title)
+     byId.set(point.id, entry)
+@@ -194,5 +199,5 @@ function SameLessonPoints({ kpId, open }: { kpId: string; open: (id: string) =>
+   return <section className="kp-wiki__peer-section" aria-label="同节知识点">
+     <h2>同节知识点</h2><p>来自已开放课时的明确目录关联，不表示先修或从属。</p>
+-    <ul>{[...byId].map(([id, item]) => <li key={id}><button onClick={() => open(id)}>{item.name}</button>
++    <ul>{[...byId].map(([id, item]) => <li key={id}><PointTerm point={{ kpId: id, nameZh: item.name, description: item.description }} open={open} />
+       <small>{[...item.lessons].join(' · ')}</small></li>)}</ul>
+   </section>
+@@ -249,5 +254,5 @@ function RelationList({ title, edges, names, open }: {
+     <ul>{[...targets].map(([id, notes]) => (
+       <li key={id}>
+-        <button onClick={() => open(id)}>{names.get(id)}</button>
++        <PointTerm point={{ kpId: id, nameZh: names.get(id)! }} open={open} />
+         {notes.size > 0 && <em>{[...notes].join('；')}</em>}
+       </li>
+diff --git a/frontend/src/modules/knowledge_point/index.ts b/frontend/src/modules/knowledge_point/index.ts
+index 86e6e74..dc83a08 100644
+--- a/frontend/src/modules/knowledge_point/index.ts
++++ b/frontend/src/modules/knowledge_point/index.ts
+@@ -1,3 +1,4 @@
+ export * from './types'
++export { LessonReading } from './ClassificationReading'
+ export { bookPath, bookUnit, books, divider, documentOrder, hasLessonPreview, hasLocalMaterials, inUnit, isKnowledgeReadingPart, localBookTarget, materialsPath, sectionRows, sourceLessonPath, sourceStudyUnits, useReadingDirectory, useLocalTeachingPreview, useLocalTeachingPrerequisites, type LocalTeachingPreview, type LocalTeachingFragment, type LocalDirectory, type LocalDocument, type ReadingData, type ReadingPart } from './local-materials'
+ export { Blocks, LessonLocations, LessonSources } from './LessonSources'
+diff --git a/frontend/src/modules/knowledge_point/types.ts b/frontend/src/modules/knowledge_point/types.ts
+index 524ab89..87531d9 100644
+--- a/frontend/src/modules/knowledge_point/types.ts
++++ b/frontend/src/modules/knowledge_point/types.ts
+@@ -39,5 +39,12 @@ export interface KpNodeSummary {
+ }
+
++interface ConceptReading {
++  explanation: string
++  question?: string | null
++  answer?: string | null
++}
++
+ export interface KpNodeDetail extends KpNodeSummary {
++  reading?: ConceptReading | null
+   aliases: string[]
+   subdomain: string | null
+@@ -86,4 +93,5 @@ export interface KpCoursePosition {
+
+ export interface KpNodeCourseView extends KpNodeSummary {
++  reading?: ConceptReading | null
+   description?: string | null
+   canonicalId?: string | null
+diff --git a/frontend/src/modules/learning_hub/Bookshelf.tsx b/frontend/src/modules/learning_hub/Bookshelf.tsx
+index ddac631..65633c9 100644
+--- a/frontend/src/modules/learning_hub/Bookshelf.tsx
++++ b/frontend/src/modules/learning_hub/Bookshelf.tsx
+@@ -3,4 +3,5 @@ import BookArt from './BookArt'
+ import { bookUnit, chapterStudyPath, hasLessonPreview, localBookTarget, sourceLessonPath, type LocalDirectory } from '../knowledge_point'
+ import { firstBook, remainingChapters, nextVolumes, studyTopics, type Volume } from './curriculum'
++import { firstBookQuestions } from './section-questions'
+
+ type Navigate = (path: string) => void
+@@ -64,4 +65,5 @@ export function Chapters({ active, select, chapters, library = '必修一', firs
+                 <span>{number}</span><strong>{title}</strong><small>{localUnavailable ? '资料暂不可用' : localPending ? '正在读取资料…' : '待整理'}</small>
+               </div>}
++              {library === firstBook.library && firstBookQuestions[title] && <p>{firstBookQuestions[title]}</p>}
+             </li>
+           })}
+diff --git a/frontend/src/modules/learning_hub/HomeLearning.tsx b/frontend/src/modules/learning_hub/HomeLearning.tsx
+index dbfdc87..a140059 100644
+--- a/frontend/src/modules/learning_hub/HomeLearning.tsx
++++ b/frontend/src/modules/learning_hub/HomeLearning.tsx
+@@ -4,4 +4,5 @@ import { bookUnit, hasLessonPreview, hasLocalMaterials, lessonStudyPath, localBo
+ import Bookshelf, { Chapters } from './Bookshelf'
+ import { firstBook, remainingChapters } from './curriculum'
++import { firstBookQuestions } from './section-questions'
+ import StudyOverview from './StudyOverview'
+ import { useLearningOverview } from './sky-progress'
+@@ -142,4 +143,5 @@ export function HomeLearning({ onNavigate }: { onNavigate: Navigate }) {
+                 if (!item) return <li key={title}>
+                   <strong>{title}</strong> <small>{failed ? '课时暂不可用' : course ? '待整理' : '正在读取课时…'}</small>
++                  <p>{firstBookQuestions[title]}</p>
+                   {sourcePath && <div><button onClick={() => { const unit = bookUnit(firstBook.library, firstBook.chapter.number, index + 1); selectSource(hasLessonPreview(unit) ? sourceLessonPath(unit) : sourcePath) }}>本节资料学习 ↗</button></div>}
+                 </li>
+@@ -155,5 +157,5 @@ export function HomeLearning({ onNavigate }: { onNavigate: Navigate }) {
+                     <i aria-hidden="true">→</i>
+                   </button>
+-                  <p>{item.points.map(point => point.name).join('、')}</p>
++                  <p>{item.points.map(point => point.name).join('、') || firstBookQuestions[title]}</p>
+                   <div>{sourcePath && <button onClick={() => onNavigate(sourcePath)}>
+                     本节资料 ↗
+diff --git a/frontend/src/modules/learning_hub/LessonPage.test.tsx b/frontend/src/modules/learning_hub/LessonPage.test.tsx
+index a0f1fc7..316cf6b 100644
+--- a/frontend/src/modules/learning_hub/LessonPage.test.tsx
++++ b/frontend/src/modules/learning_hub/LessonPage.test.tsx
+@@ -60,5 +60,5 @@ test('links to the actual identities in the lesson, keeping the originating less
+   const { navigate } = show(first)
+   await screen.findByText('本节概念')
+-  fireEvent.click(screen.getByRole('button', { name: '查看酸独立词条' }))
++  fireEvent.click(screen.getByRole('button', { name: '酸' }))
+   expect(navigate).toHaveBeenLastCalledWith('/wiki/kp-acid?lesson=' + first)
+   fireEvent.click(screen.getByText('氢氧化钠'))
+@@ -427,5 +427,5 @@ test('returning to a step keeps the lesson and filter without carrying a score',
+
+
+-test('expands one knowledge point inside the lesson and keeps deep links separate', async () => {
++test('keeps the text in place, previews on hover and opens the entry in one click', async () => {
+   const two = {...course, lessons: [{...course.lessons[0], points: [...course.lessons[0].points,
+     { id: 'kp-base', name: '碱', description: '第二个真实课程描述' }]}, course.lessons[1]]}
+@@ -436,15 +436,15 @@ test('expands one knowledge point inside the lesson and keeps deep links separat
+   const acid=within(section).getByRole('button',{name:'酸'})
+   const base=within(section).getByRole('button',{name:'碱'})
+-  expect(acid).toHaveAttribute('aria-expanded','true')
+-  expect(base).toHaveAttribute('aria-expanded','false')
+-  fireEvent.click(base)
+-  expect(acid).toHaveAttribute('aria-expanded','false')
+-  expect(base).toHaveAttribute('aria-expanded','true')
++  expect(within(section).queryByRole('button', { name: /[上下]一知识点/ })).toBeNull()
++  expect(screen.getByText('本节概念')).toBeVisible()
+   expect(screen.getByText('第二个真实课程描述')).toBeVisible()
++  fireEvent.pointerEnter(base, { pointerType: 'mouse' })
++  expect(screen.getByRole('tooltip')).toHaveTextContent('第二个真实课程描述')
++  fireEvent.pointerLeave(base)
++  expect(screen.queryByRole('tooltip')).toBeNull()
+   expect(navigate).not.toHaveBeenCalled()
+-  fireEvent.click(within(section).getByRole('button',{name:'查看碱独立词条'}))
++  fireEvent.click(base)
+   expect(navigate).toHaveBeenCalledWith('/wiki/kp-base?lesson='+first)
+   fireEvent.click(screen.getByRole('button',{name:'定位酸'}))
+-  expect(acid).toHaveAttribute('aria-expanded','true')
+-  expect(base).toHaveAttribute('aria-expanded','false')
++  await waitFor(() => expect(acid).toHaveFocus())
+ })
+diff --git a/frontend/src/modules/learning_hub/LessonPage.tsx b/frontend/src/modules/learning_hub/LessonPage.tsx
+index 51dc926..ec030d0 100644
+--- a/frontend/src/modules/learning_hub/LessonPage.tsx
++++ b/frontend/src/modules/learning_hub/LessonPage.tsx
+@@ -3,5 +3,5 @@ import { ChemistryEquation, ChemistryNotation } from '../equation_lab'
+ import {
+   beginMapSession, bookUnit, hasLessonPreview, hasLocalMaterials, LessonHandouts, LessonLocations, LessonSources,
+-  localBookTarget, sourceLessonPath, sourceStudyUnits, useReadingDirectory,
++  LessonReading, localBookTarget, sourceLessonPath, sourceStudyUnits, useReadingDirectory,
+ } from '../knowledge_point'
+ import type { StudyTask } from './api'
+@@ -36,5 +36,5 @@ export default function LessonPage({ topicId, lessonId, onBack, backLabel = '返
+     ?? (!lessonId && data ? lessons[0] : undefined)
+   const visited = useRef(false)
+-  const [expandedPoint, setExpandedPoint] = useState<{ lesson: string; point: string | null }>()
++  const [locatedPoint, setLocatedPoint] = useState<{ lesson: string; point: string }>()
+   const filter = useLessonContent()
+   const view = new URLSearchParams(location.search).get('sources')
+@@ -131,8 +131,8 @@ export default function LessonPage({ topicId, lessonId, onBack, backLabel = '返
+   const nextTask = data && !failure && !saving ? knowledgeTasks.find(task => !done.includes(task)) : undefined
+   const taskStatusKnown = !!data && !failure && !saving
+-  const activePoint = expandedPoint?.lesson === current.id ? expandedPoint.point : current.points[0]?.id
++  const activePoint = locatedPoint?.lesson === current.id ? locatedPoint.point : current.points[0]?.id
+   function locatePoint(id: string) {
+     if (!current) return
+-    setExpandedPoint({ lesson: current.id, point: id })
++    setLocatedPoint({ lesson: current.id, point: id })
+     if (!visible('points')) filter.choose('points')
+     requestAnimationFrame(() => {
+@@ -217,5 +217,5 @@ export default function LessonPage({ topicId, lessonId, onBack, backLabel = '返
+           <ol>{knowledgeTasks.map(task => <li key={task} data-current={task === nextTask} data-done={taskStatusKnown && done.includes(task)}>
+             <span>{taskStatusKnown ? done.includes(task) ? '✓' : task === nextTask ? '当前' : '待做' : '—'}</span>{taskNames[task]}
+-          </li>)}{preview && <li><span>核对</span>本节原资料</li>}<li><span>后续</span>下一知识点 / 课时</li></ol>
++          </li>)}{preview && <li><span>核对</span>本节原资料</li>}</ol>
+           {redoxReaction(current) && <p>本节已有分步例题，可结合知识点和图谱阅读。</p>}
+           {!taskStatusKnown ? <p role="status">进度待确认，可以继续阅读。</p> : nextTask ?
+@@ -257,28 +257,7 @@ export default function LessonPage({ topicId, lessonId, onBack, backLabel = '返
+           <div className="course-head">
+             <h2 id="lesson-points-heading">本节知识点</h2>
+-            <button className="course-link" onClick={() => openPoint(current.points[0].id, true)}>查看关联图谱 ↗</button>
++            {current.points.length > 0 && <button className="course-link" onClick={() => openPoint(current.points[0].id, true)}>查看关联图谱 ↗</button>}
+           </div>
+-          <ul className="course-points">
+-            {current.points.map((point, pointIndex) => {
+-              const expanded = activePoint === point.id
+-              const panelId = 'lesson-point-panel-' + point.id
+-              return <li key={point.id}>
+-                <button id={'lesson-point-' + point.id} className="course-point-toggle" aria-expanded={expanded}
+-                  aria-controls={panelId} onClick={() => setExpandedPoint({ lesson: current.id, point: expanded ? null : point.id })}>
+-                  <strong>{point.name}</strong><span className="course-point-summary" aria-hidden="true">{expanded ? '' : point.description}</span><i aria-hidden="true">{expanded ? '−' : '+'}</i>
+-                </button>
+-                <div id={panelId} className="course-point-body" hidden={!expanded}>
+-                  <p>{point.description || '本节来源暂无详细描述，可查看独立知识点。'}</p>
+-                  <div className="course-point-actions">
+-                    <button className="course-link" aria-label={'查看' + point.name + '独立词条'} onClick={() => openPoint(point.id)}>查看独立词条 ↗</button>
+-                    <small>{pointIndex + 1} / {current.points.length} 个知识点 · 当前阅读位置</small>
+-                    {pointIndex > 0 && <button className="course-link" onClick={() => locatePoint(current.points[pointIndex - 1].id)}>← 上一知识点</button>}
+-                    {pointIndex + 1 < current.points.length ? <button className="course-primary" onClick={() => locatePoint(current.points[pointIndex + 1].id)}>下一知识点：{current.points[pointIndex + 1].name} →</button>
+-                      : <button className="course-link" onClick={() => openPoint(point.id, true)}>本节关联图谱 ↗</button>}
+-                  </div>
+-                </div>
+-              </li>
+-            })}
+-          </ul>
++          <LessonReading key={current.id} points={current.points} open={openPoint} />
+           {preview && <LessonLocations lesson={current.id} unit={unit} navigate={onNavigate} generation={local.generation} />}
+         </section>}
